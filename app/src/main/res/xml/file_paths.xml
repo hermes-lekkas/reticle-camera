@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="reticle_cache"
+        path="." />
+    <files-path
+        name="reticle_files"
+        path="." />
+    <external-path
+        name="dcim"
+        path="DCIM/Reticle/" />
+</paths>

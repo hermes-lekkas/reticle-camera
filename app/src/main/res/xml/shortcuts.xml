@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="open_pro"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_pro">
+        <intent
+            android:action="com.reticle.camera.ACTION_OPEN_PRO"
+            android:targetPackage="com.reticle.camera"
+            android:targetClass="com.nokt.camera.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="open_video"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_video">
+        <intent
+            android:action="com.reticle.camera.ACTION_OPEN_VIDEO"
+            android:targetPackage="com.reticle.camera"
+            android:targetClass="com.nokt.camera.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="open_lab"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_lab">
+        <intent
+            android:action="com.reticle.camera.ACTION_OPEN_LAB"
+            android:targetPackage="com.reticle.camera"
+            android:targetClass="com.nokt.camera.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="open_gallery"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_gallery">
+        <intent
+            android:action="com.reticle.camera.ACTION_OPEN_GALLERY"
+            android:targetPackage="com.reticle.camera"
+            android:targetClass="com.nokt.camera.MainActivity" />
+    </shortcut>
+</shortcuts>

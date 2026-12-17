@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Reticle Camera</string>
+    <string name="shortcut_pro">Pro Mode</string>
+    <string name="shortcut_video">Video Mode</string>
+    <string name="shortcut_lab">Reticle Lab</string>
+    <string name="shortcut_gallery">Gallery</string>
+    <string name="tile_label">Reticle Camera</string>
+</resources>
