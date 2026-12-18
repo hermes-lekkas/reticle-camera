@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
+import androidx.heifwriter.HeifWriter
 import com.nokt.camera.frame.ExifMetadata
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,11 +22,15 @@ import java.util.Locale
 enum class ExportImageFormat(
     val label: String,
     val mimeType: String,
-    val extension: String
+    val extension: String,
+    val minApi: Int = 1
 ) {
     JPEG("JPEG 95%", "image/jpeg", "jpg"),
+    HEIF("HEIF", "image/heif", "heic", 28),
     WEBP("WebP", "image/webp", "webp"),
-    PNG("PNG", "image/png", "png")
+    PNG("PNG", "image/png", "png");
+
+    val isSupportedOnDevice: Boolean get() = Build.VERSION.SDK_INT >= minApi
 }
 
 data class SavedMediaResult(
@@ -41,41 +46,99 @@ class MediaStoreSaver(private val context: Context) {
         format: ExportImageFormat = ExportImageFormat.JPEG,
         exifMetadata: ExifMetadata? = null,
         preserveExif: Boolean = true,
-        prefix: String = "RETICLE"
+        prefix: String = "RETICLE",
+        quality: Int = 95
     ): Result<SavedMediaResult> = withContext(Dispatchers.IO) {
         runCatching {
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-            val fileName = "${prefix}_$timestamp.${format.extension}"
+
+            // v2.0: HEIF requires API 28+ (HeifWriter); silently encode as JPEG on older
+            // devices so every caller (camera pipeline + Lab) stays safe end-to-end.
+            val effectiveFormat = if (format == ExportImageFormat.HEIF && !format.isSupportedOnDevice) {
+                ExportImageFormat.JPEG
+            } else format
+            val fileName = "${prefix}_$timestamp.${effectiveFormat.extension}"
 
             // Encode to temp cache file first so we can write authentic EXIF tags reliably on all APIs
             val tempFile = File(context.cacheDir, "export_$fileName")
             try {
-                FileOutputStream(tempFile).use { out ->
-                    val compressFormat = when (format) {
-                        ExportImageFormat.JPEG -> Bitmap.CompressFormat.JPEG
-                        ExportImageFormat.PNG -> Bitmap.CompressFormat.PNG
-                        ExportImageFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            Bitmap.CompressFormat.WEBP_LOSSY
-                        } else {
-                            @Suppress("DEPRECATION")
-                            Bitmap.CompressFormat.WEBP
+                if (effectiveFormat == ExportImageFormat.HEIF) {
+                    encodeHeif(tempFile, bitmap, quality)
+                } else {
+                    FileOutputStream(tempFile).use { out ->
+                        val compressFormat = when (effectiveFormat) {
+                            ExportImageFormat.JPEG -> Bitmap.CompressFormat.JPEG
+                            ExportImageFormat.PNG -> Bitmap.CompressFormat.PNG
+                            ExportImageFormat.HEIF -> Bitmap.CompressFormat.JPEG // unreachable, guarded above
+                            ExportImageFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                Bitmap.CompressFormat.WEBP_LOSSY
+                            } else {
+                                @Suppress("DEPRECATION")
+                                Bitmap.CompressFormat.WEBP
+                            }
                         }
-                    }
-                    val quality = if (format == ExportImageFormat.PNG) 100 else 95
-                    check(bitmap.compress(compressFormat, quality, out)) {
-                        "Bitmap compression failed"
+                        val effectiveQuality = if (effectiveFormat == ExportImageFormat.PNG) 100 else quality.coerceIn(60, 100)
+                        check(bitmap.compress(compressFormat, effectiveQuality, out)) {
+                            "Bitmap compression failed"
+                        }
                     }
                 }
 
-                if (format == ExportImageFormat.JPEG && preserveExif && exifMetadata != null) {
+                if (effectiveFormat == ExportImageFormat.JPEG && preserveExif && exifMetadata != null) {
                     writeExifToFile(tempFile, exifMetadata)
                 }
 
-                val savedUri = commitToDcimNokt(tempFile, fileName, format.mimeType)
-                SavedMediaResult(uri = savedUri, displayName = fileName, mimeType = format.mimeType)
+                val savedUri = commitToDcimNokt(tempFile, fileName, effectiveFormat.mimeType)
+                SavedMediaResult(uri = savedUri, displayName = fileName, mimeType = effectiveFormat.mimeType)
             } finally {
                 tempFile.delete()
             }
+        }
+    }
+
+    /**
+     * v2.0 Pristine Pipeline: persists the device ISP's original JPEG payload byte-for-byte
+     * with zero decode / re-encode generation loss. Optionally appends GPS + software tags
+     * (a metadata-only edit that never touches the JPEG bitstream). Works for standard JPEG
+     * and Ultra HDR (JPEG_R) payloads alike.
+     */
+    suspend fun saveJpegBytes(
+        jpegBytes: ByteArray,
+        exifMetadata: ExifMetadata? = null,
+        prefix: String = "RETICLE"
+    ): Result<SavedMediaResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+            val fileName = "${prefix}_$timestamp.jpg"
+            val tempFile = File(context.cacheDir, "export_$fileName")
+            try {
+                tempFile.writeBytes(jpegBytes)
+                if (exifMetadata != null && exifMetadata.latitude != null && exifMetadata.longitude != null) {
+                    writeExifToFile(tempFile, exifMetadata)
+                }
+                val savedUri = commitToDcimNokt(tempFile, fileName, "image/jpeg")
+                SavedMediaResult(uri = savedUri, displayName = fileName, mimeType = "image/jpeg")
+            } finally {
+                tempFile.delete()
+            }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
+    private fun encodeHeif(tempFile: File, bitmap: Bitmap, quality: Int) {
+        val writer = HeifWriter.Builder(
+            tempFile.absolutePath,
+            bitmap.width,
+            bitmap.height,
+            HeifWriter.INPUT_MODE_BITMAP
+        )
+            .setQuality(quality.coerceIn(60, 100))
+            .build()
+        try {
+            writer.addBitmap(bitmap)
+            writer.stop(10_000L)
+        } finally {
+            writer.close()
         }
     }
 

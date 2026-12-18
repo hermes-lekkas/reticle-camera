@@ -45,9 +45,11 @@ enum class ComputationalCaptureMode {
 class ComputationalPhotoEngine {
 
     /**
-     * Multi-frame Night Mode stack (3–6 handheld frames):
-     * Iteratively merges aligned burst frames in pairs/triples on the GPU using our motion-rejecting
-     * Huber/Gaussian temporal stack for dramatically cleaner shadows and crisp night detail.
+     * Multi-frame Night Mode stack (3–10 handheld frames, v2.0 generalized stacker):
+     * Iteratively merges aligned burst frames anchored on the reference frame [0] so heap
+     * usage stays bounded (never more than 3 full-res bitmaps live at once) no matter how
+     * deep the stack is. Uses the motion-rejecting Huber/Gaussian temporal fusion on the GPU
+     * for dramatically cleaner shadows and crisp night detail.
      */
     suspend fun fuseNightStack(
         frames: List<Bitmap>,
@@ -64,37 +66,49 @@ class ComputationalPhotoEngine {
                 iso = iso
             )
         }
-        // Pass 1: Fuse frames [0,1,2] and [0,3,4(,5)] then merge both clean stacks together!
-        val stackA = fuseFrames(
+        // Pass 1: anchor group [0,1,2]
+        var accumulator = fuseFrames(
             base = frames[0],
             second = frames[1],
             third = frames[2],
             mode = ComputationalCaptureMode.DEEP_FUSION_LOW_LIGHT,
             iso = iso
         )
-        val stackB = try {
-            fuseFrames(
-                base = frames[0],
-                second = frames[3],
-                third = frames.getOrNull(4),
-                mode = ComputationalCaptureMode.DEEP_FUSION_LOW_LIGHT,
-                iso = iso
-            )
-        } catch (t: Throwable) {
-            return@withContext stackA
+        // Pass 2..N: fold in remaining frames two at a time, each aligned against the
+        // reference frame [0] so drift never accumulates, then merge into the accumulator
+        // (already in reference coordinates) with a reduced ISO weight for extra smoothing.
+        var index = 3
+        while (index < frames.size) {
+            val group = try {
+                fuseFrames(
+                    base = frames[0],
+                    second = frames[index],
+                    third = frames.getOrNull(index + 1),
+                    mode = ComputationalCaptureMode.DEEP_FUSION_LOW_LIGHT,
+                    iso = iso
+                )
+            } catch (t: Throwable) {
+                null
+            }
+            if (group == null) break
+            val merged = try {
+                fuseFrames(
+                    base = accumulator,
+                    second = group,
+                    third = null,
+                    mode = ComputationalCaptureMode.DEEP_FUSION_LOW_LIGHT,
+                    iso = (iso * 0.7f).roundToInt().coerceAtLeast(400)
+                )
+            } catch (t: Throwable) {
+                if (!group.isRecycled) group.recycle()
+                break
+            }
+            if (!group.isRecycled) group.recycle()
+            if (!accumulator.isRecycled) accumulator.recycle()
+            accumulator = merged
+            index += 2
         }
-        return@withContext try {
-            fuseFrames(
-                base = stackA,
-                second = stackB,
-                third = frames.getOrNull(5),
-                mode = ComputationalCaptureMode.DEEP_FUSION_LOW_LIGHT,
-                iso = (iso * 0.7f).roundToInt().coerceAtLeast(400)
-            )
-        } finally {
-            if (!stackA.isRecycled) stackA.recycle()
-            if (!stackB.isRecycled) stackB.recycle()
-        }
+        return@withContext accumulator
     }
 
     suspend fun fuseFrames(
