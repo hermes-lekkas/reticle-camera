@@ -17,9 +17,12 @@ import com.nokt.camera.camera.CaptureFormat
 import com.nokt.camera.camera.FocusPeakingColor
 import com.nokt.camera.camera.GridOverlayMode
 import com.nokt.camera.camera.HistogramMode
+import com.nokt.camera.camera.JpegQualityPreset
 import com.nokt.camera.camera.LongExposureDuration
 import com.nokt.camera.camera.LongExposureStyle
+import com.nokt.camera.camera.NightStackDepth
 import com.nokt.camera.camera.PhotoQualityTier
+import com.nokt.camera.camera.ProOutputFormat
 import com.nokt.camera.camera.TimelapseInterval
 import com.nokt.camera.camera.VideoBitrateTier
 import com.nokt.camera.camera.VideoCodecChoice
@@ -48,6 +51,14 @@ data class UserSettings(
     val aebBracketingEnabled: Boolean = false,
     val captureFormat: CaptureFormat = CaptureFormat.JPEG,
     val photoQualityTier: PhotoQualityTier = PhotoQualityTier.HIGH,
+    // v2.0 Pro-grade image quality engine
+    val pristineCaptureEnabled: Boolean = true,
+    val ultraHdrEnabled: Boolean = true,
+    val outputImageFormat: ProOutputFormat = ProOutputFormat.JPEG,
+    val jpegQualityPreset: JpegQualityPreset = JpegQualityPreset.MAX,
+    val nightStackDepth: NightStackDepth = NightStackDepth.STANDARD,
+    val postRawBoostEnabled: Boolean = true,
+    val distortionCorrectionEnabled: Boolean = true,
     val photonicEngineEnabled: Boolean = true,
     val mirrorFrontCamera: Boolean = true,
     val portraitApertureF: Float = 2.0f,
@@ -101,6 +112,13 @@ class SettingsStore(private val context: Context) {
         val AEB_BRACKET = booleanPreferencesKey("aeb_bracketing_enabled")
         val CAPTURE_FORMAT = stringPreferencesKey("capture_format")
         val PHOTO_QUALITY = stringPreferencesKey("photo_quality_tier")
+        val PRISTINE_CAPTURE = booleanPreferencesKey("pristine_capture_enabled")
+        val ULTRA_HDR = booleanPreferencesKey("ultra_hdr_enabled")
+        val OUTPUT_IMAGE_FORMAT = stringPreferencesKey("output_image_format")
+        val JPEG_QUALITY_PRESET = stringPreferencesKey("jpeg_quality_preset")
+        val NIGHT_STACK_DEPTH = stringPreferencesKey("night_stack_depth")
+        val POST_RAW_BOOST = booleanPreferencesKey("post_raw_boost_enabled")
+        val DISTORTION_CORRECTION = booleanPreferencesKey("distortion_correction_enabled")
         val PHOTONIC_ENGINE = booleanPreferencesKey("photonic_engine_enabled")
         val MIRROR_FRONT = booleanPreferencesKey("mirror_front_camera")
         val PORTRAIT_APERTURE = floatPreferencesKey("portrait_aperture_f")
@@ -150,6 +168,13 @@ class SettingsStore(private val context: Context) {
             aebBracketingEnabled = prefs[Keys.AEB_BRACKET] ?: false,
             captureFormat = enumOrDefault(prefs[Keys.CAPTURE_FORMAT], CaptureFormat.JPEG),
             photoQualityTier = enumOrDefault(prefs[Keys.PHOTO_QUALITY], PhotoQualityTier.HIGH),
+            pristineCaptureEnabled = prefs[Keys.PRISTINE_CAPTURE] ?: true,
+            ultraHdrEnabled = prefs[Keys.ULTRA_HDR] ?: true,
+            outputImageFormat = enumOrDefault(prefs[Keys.OUTPUT_IMAGE_FORMAT], ProOutputFormat.JPEG),
+            jpegQualityPreset = enumOrDefault(prefs[Keys.JPEG_QUALITY_PRESET], JpegQualityPreset.MAX),
+            nightStackDepth = enumOrDefault(prefs[Keys.NIGHT_STACK_DEPTH], NightStackDepth.STANDARD),
+            postRawBoostEnabled = prefs[Keys.POST_RAW_BOOST] ?: true,
+            distortionCorrectionEnabled = prefs[Keys.DISTORTION_CORRECTION] ?: true,
             photonicEngineEnabled = prefs[Keys.PHOTONIC_ENGINE] ?: true,
             mirrorFrontCamera = prefs[Keys.MIRROR_FRONT] ?: true,
             portraitApertureF = (prefs[Keys.PORTRAIT_APERTURE] ?: 2.0f).coerceIn(1.4f, 8.0f),
@@ -197,6 +222,13 @@ class SettingsStore(private val context: Context) {
     suspend fun updateAebBracketing(enabled: Boolean) = edit { it[Keys.AEB_BRACKET] = enabled }
     suspend fun updateCaptureFormat(format: CaptureFormat) = edit { it[Keys.CAPTURE_FORMAT] = format.name }
     suspend fun updatePhotoQualityTier(tier: PhotoQualityTier) = edit { it[Keys.PHOTO_QUALITY] = tier.name }
+    suspend fun updatePristineCapture(enabled: Boolean) = edit { it[Keys.PRISTINE_CAPTURE] = enabled }
+    suspend fun updateUltraHdr(enabled: Boolean) = edit { it[Keys.ULTRA_HDR] = enabled }
+    suspend fun updateOutputImageFormat(format: ProOutputFormat) = edit { it[Keys.OUTPUT_IMAGE_FORMAT] = format.name }
+    suspend fun updateJpegQualityPreset(preset: JpegQualityPreset) = edit { it[Keys.JPEG_QUALITY_PRESET] = preset.name }
+    suspend fun updateNightStackDepth(depth: NightStackDepth) = edit { it[Keys.NIGHT_STACK_DEPTH] = depth.name }
+    suspend fun updatePostRawBoost(enabled: Boolean) = edit { it[Keys.POST_RAW_BOOST] = enabled }
+    suspend fun updateDistortionCorrection(enabled: Boolean) = edit { it[Keys.DISTORTION_CORRECTION] = enabled }
     suspend fun updatePhotonicEngine(enabled: Boolean) = edit { it[Keys.PHOTONIC_ENGINE] = enabled }
     suspend fun updateMirrorFrontCamera(mirror: Boolean) = edit { it[Keys.MIRROR_FRONT] = mirror }
     suspend fun updatePortraitAperture(fStop: Float) = edit { it[Keys.PORTRAIT_APERTURE] = fStop.coerceIn(1.4f, 8.0f) }

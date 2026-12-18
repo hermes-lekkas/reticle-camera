@@ -36,12 +36,16 @@ import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FilterFrames
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.HdrOn
+import androidx.compose.material.icons.filled.Lens
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.HorizontalDivider
@@ -73,7 +77,10 @@ import com.nokt.camera.camera.CameraUiExperience
 import com.nokt.camera.camera.CaptureAspectRatio
 import com.nokt.camera.camera.FocusPeakingColor
 import com.nokt.camera.camera.HistogramMode
+import com.nokt.camera.camera.JpegQualityPreset
+import com.nokt.camera.camera.NightStackDepth
 import com.nokt.camera.camera.PhotoQualityTier
+import com.nokt.camera.camera.ProOutputFormat
 import com.nokt.camera.camera.TimelapseInterval
 import com.nokt.camera.camera.VideoBitrateTier
 import com.nokt.camera.camera.VideoCodecChoice
@@ -360,7 +367,69 @@ fun SettingsScreen(
                 )
             }
 
-            // 2. VIEWFINDER ASSISTS
+            // 2. IMAGE QUALITY ENGINE (v2.0 Pro-Grade Overhaul)
+            SettingsGroup(title = "IMAGE QUALITY ENGINE") {
+                SettingsToggleRow(
+                    title = "Pristine Pipeline (Bit-Perfect)",
+                    subtitle = "Saves the sensor's original file untouched when no look or effect is active — zero re-encode generation loss",
+                    icon = Icons.Filled.Verified,
+                    checked = settings.pristineCaptureEnabled,
+                    onCheckedChange = { scope.launch { settingsStore.updatePristineCapture(it) } }
+                )
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title = "Ultra HDR Stills (10-bit)",
+                    subtitle = "Gainmap HDR capture on supported hardware (Android 14+) — auto-falls back to JPEG",
+                    icon = Icons.Filled.HdrOn,
+                    checked = settings.ultraHdrEnabled,
+                    onCheckedChange = { scope.launch { settingsStore.updateUltraHdr(it) } }
+                )
+                SettingsRowDivider()
+                SegmentedSettingRow(
+                    title = "Output Format (Processed)",
+                    subtitle = "Container used whenever a look, bokeh, crop or frame requires re-encoding",
+                    options = ProOutputFormat.supportedEntries(),
+                    selected = settings.outputImageFormat,
+                    labelOf = { it.label },
+                    onSelect = { scope.launch { settingsStore.updateOutputImageFormat(it) } }
+                )
+                SettingsRowDivider()
+                SegmentedSettingRow(
+                    title = "JPEG Quality",
+                    subtitle = "On-sensor capture quality + re-encode quality for processed shots",
+                    options = JpegQualityPreset.entries,
+                    selected = settings.jpegQualityPreset,
+                    labelOf = { it.label },
+                    onSelect = { scope.launch { settingsStore.updateJpegQualityPreset(it) } }
+                )
+                SettingsRowDivider()
+                SegmentedSettingRow(
+                    title = "Night Stack Depth",
+                    subtitle = "Deep Fusion low-light burst depth — deeper stacks lift shadows further",
+                    options = NightStackDepth.entries,
+                    selected = settings.nightStackDepth,
+                    labelOf = { it.label },
+                    onSelect = { scope.launch { settingsStore.updateNightStackDepth(it) } }
+                )
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title = "Night ISO Boost (Post-RAW)",
+                    subtitle = "EV-matched digital gain applied after on-sensor noise reduction",
+                    icon = Icons.Filled.NightsStay,
+                    checked = settings.postRawBoostEnabled,
+                    onCheckedChange = { scope.launch { settingsStore.updatePostRawBoost(it) } }
+                )
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title = "Lens Distortion Correction",
+                    subtitle = "ISP HIGH_QUALITY geometry fix (Android 9+) for ultra-wide & RAW work",
+                    icon = Icons.Filled.Lens,
+                    checked = settings.distortionCorrectionEnabled,
+                    onCheckedChange = { scope.launch { settingsStore.updateDistortionCorrection(it) } }
+                )
+            }
+
+            // 3. VIEWFINDER ASSISTS
             SettingsGroup(title = "VIEWFINDER ASSISTS") {
                 SegmentedSettingRow(
                     title = "Live Exposure Scope",

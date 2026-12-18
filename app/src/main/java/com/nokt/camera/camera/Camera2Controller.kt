@@ -91,6 +91,14 @@ class Camera2Controller(
     private var videoTargetLongEdge: Int = 1920
     private var videoTargetShortEdge: Int = 1080
     private var activePhotoOptionIsMaxRes: Boolean = false
+    // v2.0 Pro-grade image quality state
+    private var activeJpegQuality: Int = 98
+    private var ultraHdrStillWanted: Boolean = false
+    private var ultraHdrSessionActive: Boolean = false
+    private var ultraHdrHalRejected: Boolean = false
+    private var postRawBoostSettingEnabled: Boolean = false
+    private var postRawBoostActive: Boolean = false
+    private var distortionCorrectionWanted: Boolean = true
     private var manualState: ManualControlState = ManualControlState()
     private var deviceOrientationDegrees: Int = 0
     private var lastAutoIso: Int = 100
@@ -220,6 +228,49 @@ class Camera2Controller(
         }
     }
 
+    /**
+     * v2.0: on-sensor JPEG quality (CaptureRequest.JPEG_QUALITY) used for every still + burst
+     * frame. 92 = compact, 96 = high, 100 = archival. No session rebuild required.
+     */
+    fun setJpegQualityPreset(quality: Int) {
+        activeJpegQuality = quality.coerceIn(85, 100)
+    }
+
+    /**
+     * v2.0: request Ultra HDR (ImageFormat.JPEG_R, 10-bit gainmap) still capture. Silently
+     * falls back to standard JPEG on devices without 10-bit dynamic range support, when
+     * MAX-res pixel mode is active, or if the OEM HAL rejects the JPEG_R session config.
+     */
+    fun setUltraHdrStillCapture(enabled: Boolean) {
+        if (ultraHdrStillWanted == enabled) return
+        ultraHdrStillWanted = enabled
+        ultraHdrHalRejected = false // allow a fresh attempt after user toggles
+        if (cameraDevice != null && surfaceTexture != null) {
+            createCaptureSession()
+        }
+    }
+
+    /** v2.0: persistent setting gating the night Post-RAW sensitivity boost. */
+    fun setPostRawBoostEnabled(enabled: Boolean) {
+        postRawBoostSettingEnabled = enabled
+    }
+
+    /**
+     * v2.0: arm/disarm the night Post-RAW sensitivity boost for the next still/burst
+     * sequence. Uses HAL digital gain applied AFTER on-sensor noise reduction with a matched
+     * negative EV compensation so shadows gain encoding precision while highlights keep headroom.
+     */
+    fun setPostRawBoostActive(active: Boolean) {
+        postRawBoostActive = active
+    }
+
+    /** v2.0: prefer lens DISTORTION_CORRECTION_MODE_HIGH_QUALITY (API 28+) when supported. */
+    fun setDistortionCorrection(enabled: Boolean) {
+        if (distortionCorrectionWanted == enabled) return
+        distortionCorrectionWanted = enabled
+        updateRepeatingPreview()
+    }
+
     fun setZoomRatio(ratio: Float) {
         val caps = activeCapabilities ?: return
         val clamped = ratio.coerceIn(
@@ -315,7 +366,7 @@ class Camera2Controller(
             return
         }
 
-        val count = frameCount.coerceIn(2, 6)
+        val count = frameCount.coerceIn(2, 10)
         handler.post {
             if (pendingCaptureCallback != null || pendingBurstCallback != null) {
                 onComplete(Result.failure(IllegalStateException("Capture already in progress")))
@@ -332,7 +383,7 @@ class Camera2Controller(
                 val requests = List(count) {
                     device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                         addTarget(jReader.surface)
-                        set(CaptureRequest.JPEG_QUALITY, 97.toByte())
+                        set(CaptureRequest.JPEG_QUALITY, activeJpegQuality.toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, pendingOrientation)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && activePhotoOptionIsMaxRes) {
                             set(
@@ -349,7 +400,7 @@ class Camera2Controller(
                     finalizeOrFailBurst(timedOut = true)
                 }
                 pendingBurstTimeoutRunnable = timeoutRunnable
-                handler.postDelayed(timeoutRunnable, if (count > 3) 4500L else 2200L)
+                handler.postDelayed(timeoutRunnable, 1400L + count * 700L)
 
                 session.captureBurst(
                     requests,
@@ -543,7 +594,7 @@ class Camera2Controller(
             val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             if (wantsJpeg) {
                 jpegImageReader?.surface?.let { captureBuilder.addTarget(it) }
-                captureBuilder.set(CaptureRequest.JPEG_QUALITY, 98.toByte())
+                captureBuilder.set(CaptureRequest.JPEG_QUALITY, activeJpegQuality.toByte())
                 captureBuilder.set(CaptureRequest.JPEG_ORIENTATION, pendingOrientation)
             }
             if (wantsRaw) {
@@ -724,10 +775,22 @@ class Camera2Controller(
             val photoOption = caps.resolvePhotoOption(activePhotoQualityTier)
             activePhotoOptionIsMaxRes = photoOption.requiresMaxResolutionPixelMode
             val chosenJpeg = photoOption.size
+            // v2.0 Ultra HDR: swap the still-capture reader to ImageFormat.JPEG_R (10-bit
+            // gainmap stills) on API 34+ hardware with 10-bit dynamic range support. JPEG_R
+            // payloads remain 100% backward-compatible JPEG files, so every downstream byte
+            // path (EXIF, gallery, pristine save) keeps working untouched.
+            val ultraHdrEligible = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                caps.supportsUltraHdr &&
+                ultraHdrStillWanted &&
+                !ultraHdrHalRejected &&
+                activeCaptureFormat == CaptureFormat.JPEG &&
+                !photoOption.requiresMaxResolutionPixelMode
+            val stillReaderFormat = if (ultraHdrEligible) ImageFormat.JPEG_R else ImageFormat.JPEG
+            ultraHdrSessionActive = ultraHdrEligible
             val jReader = ImageReader.newInstance(
                 chosenJpeg.width,
                 chosenJpeg.height,
-                ImageFormat.JPEG,
+                stillReaderFormat,
                 6
             ).apply {
                 setOnImageAvailableListener({ reader ->
@@ -784,7 +847,14 @@ class Camera2Controller(
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                    if (wantsRaw) {
+                    if (ultraHdrSessionActive) {
+                        // OEM HAL rejected the JPEG_R stream combo — sticky-disable and rebuild
+                        // the session with the standard JPEG reader (zero user-facing failure).
+                        Log.w(TAG, "JPEG_R session rejected by HAL; falling back to standard JPEG")
+                        ultraHdrSessionActive = false
+                        ultraHdrHalRejected = true
+                        createCaptureSession()
+                    } else if (wantsRaw) {
                         activeCaptureFormat = CaptureFormat.JPEG
                         createCaptureSession()
                     } else if (activePhotoQualityTier == PhotoQualityTier.MAX) {
@@ -895,6 +965,21 @@ class Camera2Controller(
         if (caps.supportsAntibandingAuto) {
             builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO)
         }
+
+        // v2.0: Lens distortion correction (API 28+) — straightens ultra-wide auxiliary lens
+        // geometry with the ISP's HIGH_QUALITY implementation on stills, FAST on live preview.
+        if (caps.supportsDistortionCorrection) {
+            builder.set(
+                CaptureRequest.DISTORTION_CORRECTION_MODE,
+                if (!distortionCorrectionWanted) {
+                    CameraMetadata.DISTORTION_CORRECTION_MODE_OFF
+                } else if (isStillCapture) {
+                    CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
+                } else {
+                    CameraMetadata.DISTORTION_CORRECTION_MODE_FAST
+                }
+            )
+        }
         if (!isStillCapture && faceTrackingEnabled && caps.faceDetectMode != CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF) {
             builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, caps.faceDetectMode)
         } else if (caps.faceDetectMode != CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF) {
@@ -987,6 +1072,28 @@ class Camera2Controller(
             )
             builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, clampedEv)
             builder.set(CaptureRequest.CONTROL_AE_LOCK, aeAfLocked)
+
+            // v2.0 Night Post-RAW Sensitivity Boost: HAL digital gain applied AFTER on-sensor
+            // noise reduction, paired with a matched negative EV compensation so midtones stay
+            // metered. Shadows are amplified inside the ISP's higher-bit-depth pipeline instead
+            // of after 8-bit JPEG quantization — the same low-light trick first-party night modes
+            // use (exposure shift + post-RAW gain). Capped at 4x to protect highlight headroom.
+            if (isStillCapture && postRawBoostActive && postRawBoostSettingEnabled) {
+                caps.postRawSensitivityBoostRange?.let { boostRange ->
+                    val boost = boostRange.upper.coerceAtMost(400)
+                    if (boost > 100) {
+                        builder.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, boost)
+                        val boostStops = kotlin.math.ln(boost / 100f) / kotlin.math.ln(2f)
+                        val stepSize = caps.aeCompensationStep.coerceAtLeast(1f / 3f)
+                        val compensateSteps = (boostStops / stepSize).roundToInt().coerceAtLeast(1)
+                        val compensatedEv = (clampedEv - compensateSteps).coerceIn(
+                            caps.aeCompensationRange.lower,
+                            caps.aeCompensationRange.upper
+                        )
+                        builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensatedEv)
+                    }
+                }
+            }
         }
 
         // FPS range preference for rock-steady 24fps / 30fps / 60fps cinema video

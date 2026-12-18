@@ -3,7 +3,7 @@
 An Android camera, film simulation, and darkroom editing application built with Kotlin, Jetpack Compose, Camera2, and OpenGL ES 3.0.
 
 - **Application ID**: `com.reticle.camera`
-- **Version**: `1.0.0` (`versionCode = 1`)
+- **Version**: `2.0.0` (`versionCode = 2`)
 - **SDK Support**: `minSdk 26` · `targetSdk 35` · `compileSdk 35`
 
 ## Features
@@ -15,6 +15,14 @@ An Android camera, film simulation, and darkroom editing application built with 
   - On-device ML Kit selfie segmentation (`PortraitBokehProcessor`) and QR frame scanning (`QrFrameScanner`).
 - **Pro Tools & Viewfinder HUD**:
   - Manual controls, focus peaking, zebra, false color IRE, live histogram, spirit level, AEB bracketing, RAW capture, camera memory banks, and film recipes.
+- **v2.0 Pro-Grade Image Quality Engine** (see `docs/PRO_GRADE_OVERHAUL.md`):
+  - **Pristine Pipeline**: bit-perfect, zero-generation-loss saving of the ISP's original file whenever no look/effect is active.
+  - **Ultra HDR stills** (10-bit gainmap, Android 14+ capable hardware) with automatic fallback to JPEG.
+  - **HEIF/HEIC output** for processed shots (API 28+) alongside JPEG/WebP/PNG.
+  - **Configurable JPEG quality** (92/96/100) for both on-sensor capture and re-encode.
+  - **Deeper night stacks** (6/8 frames) armed with an EV-matched **Post-RAW sensitivity boost** for cleaner shadows.
+  - **Lens distortion correction** (`DISTORTION_CORRECTION_MODE_HIGH_QUALITY`, API 28+).
+- **CI/CD**: GitHub Actions builds debug/release APKs and Play/direct AABs on every push; tagging `v*` publishes a GitHub Release with the artifacts attached.
 - **Darkroom Lab & Optical EXIF Frames**:
   - Post-capture editing (`Look`, `Tone`, `Color`, `Effects`, `Crop`, `Export`) and EXIF telemetry frame templates (`Classic White`, `Darkroom Black`, `Gallery Polaroid`, `Minimal Stamp`).
 - **System Integration**:
