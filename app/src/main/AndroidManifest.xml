@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- androidx.heifwriter declares minSdk 28; every HEIF code path is runtime-guarded
+         (ProOutputFormat.HEIF.isSupportedOnDevice / Build.VERSION checks), so declaring the
+         override is safe on API 26-27 where HEIF simply never activates. -->
+    <uses-sdk tools:overrideLibrary="androidx.heifwriter" />
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

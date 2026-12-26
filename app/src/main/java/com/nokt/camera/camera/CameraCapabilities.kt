@@ -87,6 +87,12 @@ data class CameraCapabilities(
     val isLogicalMultiCamera: Boolean,
     val physicalCameraIds: Set<String>,
     val isSystemCamera: Boolean = false,
+    /** Android 14+ (API 34): device can emit Ultra HDR (JPEG_R, 10-bit gainmap) stills. */
+    val supportsUltraHdr: Boolean = false,
+    /** Camera2 CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE — extra digital headroom for night stacks. */
+    val postRawSensitivityBoostRange: Range<Int>? = null,
+    /** Android 9+ (API 28): lens DISTORTION_CORRECTION available in HIGH_QUALITY mode. */
+    val supportsDistortionCorrection: Boolean = false,
     val optimalPreviewSize: Size,
     val optimalVideoPreviewSize: Size,
     val availablePreviewSizes: List<Size>,
@@ -245,6 +251,26 @@ data class CameraCapabilities(
                 emptySet()
             }
 
+            // ---- Pro-grade image quality capability probes (v2.0) ----
+            // Ultra HDR stills: requires the 10-bit DYNAMIC_RANGE_TEN_BIT capability (API 33+)
+            // and a non-empty ImageFormat.JPEG_R output size list from the stream config map.
+            val supportsUltraHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                runCatching {
+                    CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT in capSet &&
+                        configMap?.getOutputSizes(ImageFormat.JPEG_R)?.isNotEmpty() == true
+                }.getOrDefault(false)
+            // Post-RAW sensitivity boost range (API 23+, frequently exposed as 100..X):
+            // lets low-light stacks apply gain AFTER on-sensor noise reduction.
+            val postRawBoostRange = characteristics.get(
+                CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE
+            )?.takeIf { it.upper > 100 }
+            // Lens distortion correction (API 28+): critical for ultra-wide auxiliaries & RAW.
+            val supportsDistortionCorrection = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                runCatching {
+                    val modes = characteristics.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES)
+                    modes != null && CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY in modes
+                }.getOrDefault(false)
+
             val standardJpegSizes = configMap?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
             // CRITICAL: getHighResolutionOutputSizes unlocks <20fps full-sensor JPEGs (e.g. 16MP on OPPO Reno 10,
             // 48MP/64MP on MediaTek/Snapdragon) that getOutputSizes(JPEG) completely omits!
@@ -311,6 +337,9 @@ data class CameraCapabilities(
                 isLogicalMultiCamera = isLogical,
                 physicalCameraIds = physicalIds,
                 isSystemCamera = isSystemCam,
+                supportsUltraHdr = supportsUltraHdr,
+                postRawSensitivityBoostRange = postRawBoostRange,
+                supportsDistortionCorrection = supportsDistortionCorrection,
                 optimalPreviewSize = optimalPreview,
                 optimalVideoPreviewSize = optimalVideoPreview,
                 availablePreviewSizes = previewSizes,

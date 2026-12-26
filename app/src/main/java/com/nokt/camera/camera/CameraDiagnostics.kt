@@ -210,7 +210,9 @@ class CameraDiagnostics(private val context: Context) {
                 EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
                 if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
-                EGL14.eglTerminate(display)
+                // Never eglTerminate(EGL_DEFAULT_DISPLAY): it kills the process-wide display
+                // shared with the viewfinder renderer and concurrent offscreen passes.
+                EGL14.eglReleaseThread()
             }
         }
     }

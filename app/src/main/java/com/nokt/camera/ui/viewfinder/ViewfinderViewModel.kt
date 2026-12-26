@@ -33,6 +33,8 @@ import com.nokt.camera.camera.LongExposureDuration
 import com.nokt.camera.camera.LongExposureStyle
 import com.nokt.camera.camera.ManualControlState
 import com.nokt.camera.camera.PhotoQualityTier
+import com.nokt.camera.camera.PristineCapturePolicy
+import com.nokt.camera.camera.ProOutputFormat
 import com.nokt.camera.camera.QrFrameScanner
 import com.nokt.camera.camera.QrScanResult
 import com.nokt.camera.camera.RackFocusDuration
@@ -345,6 +347,10 @@ class ViewfinderViewModel(
                 renderer.setQrScanEnabled(normalizedSettings.qrScannerEnabled)
                 cameraController.setCaptureFormat(normalizedSettings.captureFormat)
                 cameraController.setPhotoQualityTier(normalizedSettings.photoQualityTier)
+                cameraController.setJpegQualityPreset(normalizedSettings.jpegQualityPreset.quality)
+                cameraController.setUltraHdrStillCapture(normalizedSettings.ultraHdrEnabled)
+                cameraController.setPostRawBoostEnabled(normalizedSettings.postRawBoostEnabled)
+                cameraController.setDistortionCorrection(normalizedSettings.distortionCorrectionEnabled)
                 cameraController.setVideoStabilization(normalizedSettings.videoStabilizationEnabled)
                 cameraController.setFaceTrackingEnabled(normalizedSettings.faceTrackingEnabled)
                 pushLookParametersToRenderer()
@@ -1420,7 +1426,12 @@ class ViewfinderViewModel(
         )
 
         val burstRes = suspendCancellableCoroutine { cont ->
-            cameraController.captureRapidZeroEvBurst(frameCount = 6) { res ->
+            // v2.0: deep night stacks (user-selectable 6/8 frames) armed with the Post-RAW
+            // sensitivity boost — HAL digital gain applied after on-sensor noise reduction,
+            // EV-compensated so highlights keep their headroom.
+            cameraController.setPostRawBoostActive(true)
+            cameraController.captureRapidZeroEvBurst(frameCount = settings.nightStackDepth.frames) { res ->
+                cameraController.setPostRawBoostActive(false)
                 if (cont.isActive) cont.resume(res)
             }
         }
@@ -1512,7 +1523,9 @@ class ViewfinderViewModel(
         when (captureMode) {
             ComputationalCaptureMode.DEEP_FUSION_LOW_LIGHT -> {
                 val burstResult = suspendCancellableCoroutine { cont ->
+                    cameraController.setPostRawBoostActive(true)
                     cameraController.captureRapidZeroEvBurst(frameCount = 3) { res ->
+                        cameraController.setPostRawBoostActive(false)
                         if (cont.isActive) cont.resume(res)
                     }
                 }
@@ -1657,7 +1670,7 @@ class ViewfinderViewModel(
 
                 val orientedFrames = mutableListOf<Bitmap>()
                 try {
-                    val limit = if (isNightStack) 6 else 3
+                    val limit = if (isNightStack) settings.nightStackDepth.frames else 3
                     for (frame in frames.take(limit)) {
                         val bytes = frame.jpegBytes ?: continue
                         val orient = ExifMetadataReader.readOrientationFromBytes(bytes)
@@ -1731,9 +1744,10 @@ class ViewfinderViewModel(
                     val saved = try {
                         mediaStoreSaver.saveBitmap(
                             bitmap = finalBitmap,
-                            format = ExportImageFormat.JPEG,
+                            format = resolveExportFormat(settings),
                             exifMetadata = exifMeta,
-                            preserveExif = !settings.stripExifByDefault
+                            preserveExif = !settings.stripExifByDefault,
+                            quality = settings.jpegQualityPreset.quality
                         ).getOrThrow()
                     } catch (t: Throwable) {
                         if (!finalBitmap.isRecycled) finalBitmap.recycle()
@@ -1784,6 +1798,58 @@ class ViewfinderViewModel(
                 _uiState.update { it.copy(isCapturing = false) }
                 if (savedDng) _events.tryEmit(ViewfinderEvent.ShowMessage("Saved DNG to DCIM/Reticle"))
                 return
+            }
+
+            // v2.0 Pristine Pipeline: when no look/effect needs to touch pixels, persist the
+            // device ISP's original JPEG (or Ultra HDR JPEG_R) payload byte-for-byte — zero
+            // decode/re-encode generation loss, exactly like first-party pro cameras when no
+            // look is engaged. Any active LUT / grain / bokeh / frame / crop / mirror still
+            // routes through the full GPU processing pipeline below.
+            val pristineEligible = settings.pristineCaptureEnabled && PristineCapturePolicy.shouldSaveUntouched(
+                PristineCapturePolicy.Inputs(
+                    pristineEnabled = true,
+                    hasLut = lookParams.lutIntensity > 0.001f,
+                    grainAmount = settings.grainAmount,
+                    halationAmount = settings.halationAmount,
+                    applyBokeh = applyPortraitBokeh,
+                    anamorphicFactor = settings.anamorphicLens.factor,
+                    aspectIsNative = settings.captureAspectRatio == CaptureAspectRatio.NATIVE_4_3,
+                    frameTemplateEnabled = settings.autoApplyFrameOnCapture &&
+                        settings.captureFrameTemplate != FrameTemplate.NONE,
+                    needsMirror = payload.isFrontCamera && settings.mirrorFrontCamera,
+                    stripExif = settings.stripExifByDefault
+                )
+            )
+            if (pristineEligible) {
+                val gps = if (settings.gpsGeotaggingEnabled && !settings.stripExifByDefault) {
+                    LocationHelper.getLastKnownLatLon(context)
+                } else null
+                val pristineExif = ExifMetadataReader.readFromBytes(
+                    jpegBytes = jpegBytes,
+                    fallbackFocal35mm = payload.lensFocal35mm,
+                    fallbackAperture = payload.aperture,
+                    fallbackIso = payload.iso,
+                    fallbackExposureNs = payload.exposureTimeNs
+                ).copy(latitude = gps?.first, longitude = gps?.second)
+                val savedPristine = mediaStoreSaver.saveJpegBytes(jpegBytes, pristineExif).getOrNull()
+                if (savedPristine != null) {
+                    val reviewBitmap = withContext(Dispatchers.Default) {
+                        decodeDownsampledForReview(jpegBytes)
+                    }
+                    val pristineShot = LastCapturedShot(
+                        uri = savedPristine.uri,
+                        previewBitmap = reviewBitmap,
+                        exif = pristineExif,
+                        lutName = lutName,
+                        savedDng = savedDng
+                    )
+                    _uiState.update { state ->
+                        state.lastShot?.previewBitmap?.let { old -> if (!old.isRecycled) old.recycle() }
+                        state.copy(isCapturing = false, lastShot = pristineShot)
+                    }
+                    return
+                }
+                // Pristine save failed (rare) — fall through to the full processing pipeline.
             }
 
             val resultShot = withContext(Dispatchers.Default) {
@@ -1857,9 +1923,10 @@ class ViewfinderViewModel(
                 val saved = try {
                     mediaStoreSaver.saveBitmap(
                         bitmap = finalBitmap,
-                        format = ExportImageFormat.JPEG,
+                        format = resolveExportFormat(settings),
                         exifMetadata = exifMeta,
-                        preserveExif = !settings.stripExifByDefault
+                        preserveExif = !settings.stripExifByDefault,
+                        quality = settings.jpegQualityPreset.quality
                     ).getOrThrow()
                 } catch (t: Throwable) {
                     if (!finalBitmap.isRecycled) finalBitmap.recycle()
@@ -2002,6 +2069,34 @@ class ViewfinderViewModel(
             true
         )
     }
+
+    /** v2.0: memory-friendly review-thumbnail decode from raw JPEG bytes (pristine pipeline). */
+    private fun decodeDownsampledForReview(jpegBytes: ByteArray, maxDim: Int = 1440): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
+        var sample = 1
+        while (
+            maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDim &&
+            bounds.outWidth / (sample * 2) > 0
+        ) {
+            sample *= 2
+        }
+        val decoded = BitmapFactory.decodeByteArray(
+            jpegBytes,
+            0,
+            jpegBytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        )
+        return decoded ?: Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+    }
+
+    /** v2.0: maps the user's output-format preference onto the encoder (HEIF on API 28+). */
+    private fun resolveExportFormat(settings: UserSettings): ExportImageFormat =
+        if (settings.outputImageFormat == ProOutputFormat.HEIF && ProOutputFormat.HEIF.isSupportedOnDevice) {
+            ExportImageFormat.HEIF
+        } else {
+            ExportImageFormat.JPEG
+        }
 
     fun dispose() {
         spiritLevelSensor.stop()
