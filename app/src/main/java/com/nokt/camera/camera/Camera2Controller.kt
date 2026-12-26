@@ -30,7 +30,7 @@ import android.util.Log
 import android.util.Rational
 import android.view.Surface
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,7 +62,6 @@ class Camera2Controller(
 
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
-    private val sessionExecutor = Executors.newSingleThreadExecutor()
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
@@ -889,10 +888,29 @@ class Camera2Controller(
                         }
                     }
                 }
+                // Session callbacks are dispatched through an Executor backed by the SAME
+                // backgroundHandler the camera device itself uses. startBackgroundThread()
+                // spins up a fresh HandlerThread on every start()/retry, so this executor can
+                // never hit a RejectedExecutionException from a shut-down pool after
+                // onPause -> onResume, screen transitions, or "Retry Camera" (Bug fix: the
+                // previous dedicated single-thread executor was a process-lifetime object that
+                // could be terminated while the controller kept being reused). Routing session
+                // callbacks through backgroundHandler also guarantees that onConfigured /
+                // onConfigureFailed mutate controller state on the camera thread — no
+                // cross-thread races.
+                val sessionCallbackExecutor = Executor { command ->
+                    val handler = backgroundHandler
+                    if (handler == null || !handler.post(command)) {
+                        Log.w(
+                            TAG,
+                            "Dropped Camera2 session callback: background thread unavailable (shutting down?)"
+                        )
+                    }
+                }
                 val config = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
                     outputs,
-                    sessionExecutor,
+                    sessionCallbackExecutor,
                     sessionCallback
                 )
                 device.createCaptureSession(config)
