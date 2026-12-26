@@ -269,7 +269,9 @@ class VideoLutTranscoder(private val context: Context) {
                 EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 EGL14.eglDestroySurface(display, eglSurface)
                 EGL14.eglDestroyContext(display, eglCtx)
-                EGL14.eglTerminate(display)
+                // Never eglTerminate(EGL_DEFAULT_DISPLAY): it kills the process-wide display
+                // shared with the viewfinder renderer and concurrent offscreen passes.
+                EGL14.eglReleaseThread()
             }
             destFile
         }
