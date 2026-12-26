@@ -7,6 +7,7 @@ import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.GLES30
 import android.opengl.GLUtils
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
@@ -233,6 +234,7 @@ class ComputationalPhotoEngine {
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
             }
+            checkGlError("fusion GL setup (program + textures)")
 
             val fullW = base.width
             val fullH = base.height
@@ -260,6 +262,7 @@ class ComputationalPhotoEngine {
                         EGL14.eglDestroySurface(display, surface)
                         surface = createPbuffer(display, eglConfig, tileW, tileH)
                         require(EGL14.eglMakeCurrent(display, surface, surface, context)) { "Bind tile Pbuffer failed" }
+                        checkFramebufferComplete("fusion tile Pbuffer ${tileW}x$tileH")
                         curW = tileW
                         curH = tileH
                     }
@@ -284,8 +287,14 @@ class ComputationalPhotoEngine {
                             shaderMode = shaderMode,
                             evGain = evGain,
                             noiseSigma = noiseSigma,
-                            quadBuf = quadBuf
+                            quadBuf = quadBuf,
+                            tileLabel = "fusion tile ($x,$y) ${tileW}x$tileH"
                         )
+                    } catch (t: Throwable) {
+                        // Never swallow a tile failure — a silently dropped tile renders as a
+                        // solid black rectangle in the final photo (observed at tile (0,0)).
+                        Log.e(TAG, "Fusion tile ($x,$y ${tileW}x$tileH) failed", t)
+                        throw t
                     } finally {
                         t0.recycle()
                         t1.recycle()
@@ -311,7 +320,12 @@ class ComputationalPhotoEngine {
                 EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
                 if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
-                EGL14.eglTerminate(display)
+                // IMPORTANT: never eglTerminate(EGL_DEFAULT_DISPLAY) here — that terminates the
+                // process-wide display shared with the live viewfinder renderer and any other
+                // concurrently running offscreen pass, invalidating their contexts mid-render
+                // (observed as a solid-black first tile (0,0) in captured photos). Destroying our
+                // own surface + context plus eglReleaseThread() fully reclaims our resources.
+                EGL14.eglReleaseThread()
             }
         }
     }
@@ -325,7 +339,8 @@ class ComputationalPhotoEngine {
         shaderMode: Int,
         evGain: Float,
         noiseSigma: Float,
-        quadBuf: FloatBuffer
+        quadBuf: FloatBuffer,
+        tileLabel: String = "fusion tile"
     ): Bitmap {
         val w = t0.width
         val h = t0.height
@@ -363,12 +378,14 @@ class ComputationalPhotoEngine {
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         GLES30.glFinish()
+        checkGlError("$tileLabel draw")
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glDisableVertexAttribArray(1)
 
         val buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
         buf.position(0)
         GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+        checkGlError("$tileLabel readback")
         buf.position(0)
         return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(buf) }
     }
@@ -398,16 +415,36 @@ class ComputationalPhotoEngine {
         }
     }
 
+    /** Fail fast on GL errors so a broken tile aborts loudly instead of saving solid black. */
+    private fun checkGlError(label: String) {
+        val err = GLES30.glGetError()
+        check(err == GLES30.GL_NO_ERROR) { "$label: GL error 0x${Integer.toHexString(err)}" }
+    }
+
+    /** Verifies the bound (Pbuffer) framebuffer is complete before drawing into it. */
+    private fun checkFramebufferComplete(label: String) {
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            "$label: framebuffer incomplete (0x${Integer.toHexString(status)})"
+        }
+    }
+
     private fun createPbuffer(
         display: android.opengl.EGLDisplay,
         config: EGLConfig,
         width: Int,
         height: Int
     ): android.opengl.EGLSurface {
-        return EGL14.eglCreatePbufferSurface(
+        val surface = EGL14.eglCreatePbufferSurface(
             display, config,
-            intArrayOf(EGL14.EGL_WIDTH, width, EGL14.EGL_HEIGHT, height, EGL14.EGL_NONE), 0
+            intArrayOf(EGL14.EGL_WIDTH, width.coerceAtLeast(1), EGL14.EGL_HEIGHT, height.coerceAtLeast(1), EGL14.EGL_NONE), 0
         )
+        // Fail fast instead of rendering into a dead surface (which read back as a solid
+        // black tile). A silent EGL_NO_SURFACE here previously produced black tiles.
+        require(surface != null && surface != EGL14.EGL_NO_SURFACE) {
+            "Failed to create ${width}x$height Pbuffer surface"
+        }
+        return surface
     }
 
     private fun createQuadBuffer(): FloatBuffer {
@@ -424,6 +461,8 @@ class ComputationalPhotoEngine {
     }
 
     companion object {
+        private const val TAG = "ComputationalPhotoEngine"
+
         /**
          * Pure-Kotlin adaptive scene router (Photonic Engine):
          * Picks Deep Fusion 3-frame noise-reduction stacking in low light, Smart HDR highlight

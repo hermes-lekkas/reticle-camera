@@ -7,6 +7,7 @@ import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.GLES30
 import android.opengl.GLUtils
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
@@ -108,6 +109,7 @@ class OffscreenLutProcessor {
                 Shaders.OFFSCREEN_FRAGMENT_SHADER
             )
             lutManager.upload(lut)
+            checkGlError("initial offscreen GL setup (program + 3D LUT upload)")
 
             val texIds = IntArray(1)
             GLES30.glGenTextures(1, texIds, 0)
@@ -130,6 +132,7 @@ class OffscreenLutProcessor {
                 require(EGL14.eglMakeCurrent(display, surface, surface, context)) {
                     "Failed to bind full-frame Pbuffer"
                 }
+                checkFramebufferComplete("full-frame Pbuffer ${fullWidth}x$fullHeight")
 
                 return renderTile(
                     tileBitmap = source,
@@ -171,6 +174,7 @@ class OffscreenLutProcessor {
                         require(EGL14.eglMakeCurrent(display, surface, surface, context)) {
                             "Failed to bind tiled Pbuffer ${tileW}x$tileH"
                         }
+                        checkFramebufferComplete("tile Pbuffer ${tileW}x$tileH")
                         currentSurfaceW = tileW
                         currentSurfaceH = tileH
                     }
@@ -188,8 +192,14 @@ class OffscreenLutProcessor {
                             uvScaleX = tileW.toFloat() / fullWidth.toFloat(),
                             uvScaleY = tileH.toFloat() / fullHeight.toFloat(),
                             timeSeed = timeSeed,
-                            vertexBuffer = vertexBuffer
+                            vertexBuffer = vertexBuffer,
+                            tileLabel = "tile ($x,$y) ${tileW}x$tileH"
                         )
+                    } catch (t: Throwable) {
+                        // Never swallow a tile failure — a silently dropped tile renders as a
+                        // solid black rectangle in the final photo (observed at tile (0,0)).
+                        Log.e(TAG, "Offscreen LUT tile ($x,$y ${tileW}x$tileH) failed", t)
+                        throw t
                     } finally {
                         tileSrc.recycle()
                     }
@@ -214,7 +224,12 @@ class OffscreenLutProcessor {
                 EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
                 if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
-                EGL14.eglTerminate(display)
+                // IMPORTANT: never eglTerminate(EGL_DEFAULT_DISPLAY) here — that terminates the
+                // process-wide display shared with the live viewfinder renderer and any other
+                // concurrently running offscreen pass, invalidating their contexts mid-render
+                // (observed as a solid-black first tile (0,0) in captured photos). Destroying our
+                // own surface + context plus eglReleaseThread() fully reclaims our resources.
+                EGL14.eglReleaseThread()
             }
         }
     }
@@ -230,7 +245,8 @@ class OffscreenLutProcessor {
         uvScaleX: Float,
         uvScaleY: Float,
         timeSeed: Float,
-        vertexBuffer: FloatBuffer
+        vertexBuffer: FloatBuffer,
+        tileLabel: String = "tile"
     ): Bitmap {
         val w = tileBitmap.width
         val h = tileBitmap.height
@@ -290,6 +306,7 @@ class OffscreenLutProcessor {
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         GLES30.glFinish()
+        checkGlError("$tileLabel draw")
 
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glDisableVertexAttribArray(1)
@@ -297,11 +314,26 @@ class OffscreenLutProcessor {
         val pixelBuffer = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
         pixelBuffer.position(0)
         GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixelBuffer)
+        checkGlError("$tileLabel readback")
         pixelBuffer.position(0)
 
         val outBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         outBitmap.copyPixelsFromBuffer(pixelBuffer)
         return outBitmap
+    }
+
+    /** Fail fast on GL errors so a broken tile aborts loudly instead of saving solid black. */
+    private fun checkGlError(label: String) {
+        val err = GLES30.glGetError()
+        check(err == GLES30.GL_NO_ERROR) { "$label: GL error 0x${Integer.toHexString(err)}" }
+    }
+
+    /** Verifies the bound (Pbuffer) framebuffer is complete before drawing into it. */
+    private fun checkFramebufferComplete(label: String) {
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            "$label: framebuffer incomplete (0x${Integer.toHexString(status)})"
+        }
     }
 
     private fun createPbuffer(
@@ -338,5 +370,9 @@ class OffscreenLutProcessor {
                 put(verts)
                 position(0)
             }
+    }
+
+    private companion object {
+        private const val TAG = "OffscreenLutProcessor"
     }
 }
